@@ -8,17 +8,24 @@
 
 `ms-eventomax-catalog` administra el catálogo maestro de servicios contratables, el inventario físico de equipamiento técnico (sonido, iluminación, escenarios, video) y las reservas atómicas por producción en **EventoMax**:
 
-- **Concurrencia Pesimista Sin Deadlocks:** Las reservas multi-ítem adquieren bloqueos `PESSIMISTIC_WRITE` ordenando los registros por `equipmentId` ascendente (`InventoryReservationService`), garantizando consistencia estricta del stock disponible sin bloqueos cruzados.
+- **Concurrencia Pesimista con orden de bloqueo:** Las reservas multi-ítem adquieren bloqueos `PESSIMISTIC_WRITE` ordenando los registros por `equipmentId` ascendente (`InventoryReservationService`), para preservar la consistencia del stock y reducir el riesgo de bloqueos cruzados.
 - **Lecturas Limpias Sin Contención:** Los endpoints `GET /api/catalog/equipment` y las consultas referenciales de disponibilidad evitan bloqueos de fila para no frenar el portal ni el armado de Actas PDF desde `ms-eventomax-notify`.
 - **Compensación Saga Idempotente:** Soporta reintentos mediante `idempotencyKey` y protección contra reordenamientos temporales mediante `X-Reservation-Generation` (*generation fencing*).
 - **Soporte Visual de Catálogo:** Almacena URLs o imágenes optimizadas (`image_url` en `V4`) para servicios y equipamiento mostrados en el portal operativo.
 
-## Accesos Relacionados (Demo AWS)
+## Novedades del Examen Final Transversal (EFT)
+
+- **Baseline conservada:** no se incorporaron cambios funcionales exclusivos del EFT en Catalog. Se mantiene el contrato de inventario y reservas utilizado por Productions y Notify.
+- **Integración en el EFT:** reserva y compensación de equipamiento en el flujo de producción; consulta de reservas para documentación de cierre. El frontend contenerizado consume el catálogo mediante API Gateway y BFF.
+- **Persistencia:** PostgreSQL en RDS como objetivo de despliegue; transacciones, idempotencia y generation fencing existentes. La validación en AWS debe comprobar stock, reservas, compensaciones y acceso por rol.
+- **Trazabilidad:** main y develop tenían idéntico contenido de archivos al iniciar esta actualización. La rama documental parte de main para preservar ambos historiales.
+
+## Accesos relacionados previstos (Demo AWS)
 
 | Recurso | Enlace HTTPS | Acceso |
 | :--- | :--- | :--- |
 | **Swagger UI (Tags `Catálogo - Servicios / Equipos / Reservas`)** | [Abrir Swagger UI](https://7dewsdyt7i.execute-api.us-east-1.amazonaws.com/swagger-ui/index.html) | Lectura pública · `Bearer <JWT>` |
-| **Portal Web EventoMax** | [Abrir Portal Web](https://eventomax-production-portal-app.s3.us-east-1.amazonaws.com/index.html) | Microsoft Entra ID (OAuth 2.0 PKCE) |
+| **Portal Web EventoMax** | [Abrir Portal Web](https://7dewsdyt7i.execute-api.us-east-1.amazonaws.com/index.html) | Microsoft Entra ID (OAuth 2.0 PKCE) |
 
 ## Endpoints Expuestos (`expose 8080`)
 
@@ -76,9 +83,10 @@ Todo el tráfico externo transita por AWS API Gateway y `ms-eventomax-bff` en la
 
 ```mermaid
 flowchart TB
-    BFF["ms-eventomax-bff"] -->|"/api/catalog/** (Servicios · Equipos · Reservas)"| CTRL
+    GW["AWS API Gateway · JWT"] --> BFF["ms-eventomax-bff"]
+    BFF -->|"/api/catalog/** (Servicios · Equipos · Reservas)"| CTRL
     PROD["ms-eventomax-productions"] -->|"POST /reservations · /compensate<br/>(X-Reservation-Generation)"| CTRL
-    NOTIFY["ms-eventomax-notify"] -->|"GET /equipment (Acta PDF)"| CTRL
+    NOTIFY["ms-eventomax-notify"] -->|"Consultas de catálogo y reservas (Acta PDF)"| CTRL
 
     subgraph CAT["ms-eventomax-catalog (:8080)"]
         direction LR
@@ -92,7 +100,7 @@ flowchart TB
 | Variable | Ejemplo | Descripción |
 | :--- | :--- | :--- |
 | `DB_URL` | `jdbc:postgresql://<POSTGRES_HOST>:5432/eventomax?currentSchema=catalog` | URL JDBC hacia PostgreSQL / RDS |
-| `DB_USER` / `DB_PASSWORD` | `eventomax_prod` / `<SECRET>` | Credenciales del esquema `catalog` |
+| `DB_USER` / `DB_PASSWORD` | `<DB_USER>` / `<DB_PASSWORD>` | Credenciales del esquema `catalog` |
 | `DB_SCHEMA` / `FLYWAY_CREATE_SCHEMAS` | `catalog` / `true` | Esquema aislado gestionado por Flyway |
 | `JAVA_TOOL_OPTIONS` | `-XX:InitialRAMPercentage=25.0 -XX:MaxRAMPercentage=65.0` | Presupuesto de heap (`mem_limit: 512m`) |
 
@@ -103,3 +111,16 @@ flowchart TB
 # Desplegar en Docker (mem_limit: 512m)
 docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build
 ```
+
+## Evidencias de validación EFT
+
+| Evidencia | Resultado |
+| :--- | :--- |
+| Integración | [PR #25](https://github.com/Nachovn12/ms-eventomax-catalog/pull/25) (baseline) |
+| CI de referencia | [GitHub Actions 43728515502](https://github.com/Nachovn12/ms-eventomax-catalog/actions/runs/43728515502) |
+| Commit de código validado | [`0e2e95f`](https://github.com/Nachovn12/ms-eventomax-catalog/commit/0e2e95f939c7c397cb0addef947c76e9ee80a924) |
+| Pruebas y build | 67/67 pruebas aprobadas, sin errores, fallos ni omitidas. Docker Build y reportes Surefire aprobados en CI histórico del 15 de noviembre de 2026. El commit de main tiene el mismo Git tree que el commit de develop probado. |
+
+**Estado:** baseline probada en CI, sin cambios funcionales EFT; despliegue definitivo y validación integral AWS pendientes. Las URLs de demo son referencias del entorno previsto, no disponibilidad confirmada.
+
+[Runbook EFT de despliegue y rollback](https://github.com/Nachovn12/infra-eventomax/blob/7f8bb34ae5818439d9b4866bed1c334a799dd365/docs/RUNBOOK_COMPOSE_DESPLIEGUE.md) · [Infraestructura](https://github.com/Nachovn12/infra-eventomax)
